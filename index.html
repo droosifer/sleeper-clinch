@@ -77,41 +77,75 @@ async function tick(){
   busy=false;
 }
 
+let games=[],scen={},scenKey="";
+const combos=(a,k)=>k<=0?[[]]:a.length<k?[]:[...combos(a.slice(1),k-1).map(c=>[a[0],...c]),...combos(a.slice(1),k)];
+function qm(set){let cur=new Set(set);for(;;){const arr=[...cur],used=new Set(),nxt=new Set();
+  for(let i=0;i<arr.length;i++)for(let k=i+1;k<arr.length;k++){const x=arr[i],y=arr[k];let d=-1,ok=true;
+    for(let p=0;p<x.length;p++)if(x[p]!==y[p]){if(x[p]==="-"||y[p]==="-"||d>=0){ok=false;break}d=p}
+    if(ok&&d>=0){nxt.add(x.slice(0,d)+"-"+x.slice(d+1));used.add(x);used.add(y)}}
+  arr.forEach(x=>{if(!used.has(x))nxt.add(x)});
+  if(nxt.size===cur.size&&[...nxt].every(x=>cur.has(x)))return arr;cur=nxt}}
+const covers=(a,b)=>[...a].every((c,i)=>c==="-"||c===b[i]);
+
+function build(){
+  const key=JSON.stringify([opp,spots,Object.values(teams).map(t=>t.pf+"/"+t.wins)]);
+  if(key===scenKey)return;scenKey=key;
+  games=[];Object.keys(opp).forEach(a=>{if(+a<opp[a])games.push([+a,opp[a]])});
+  const ids=Object.keys(teams).map(Number);scen={};
+  ids.forEach(t=>{
+    const groups={};
+    for(let mask=0;mask<(1<<games.length);mask++){
+      const w={};ids.forEach(u=>w[u]=teams[u].wins);
+      let bits="";games.forEach((g,i)=>{const w1=(mask>>i)&1;w[w1?g[0]:g[1]]++;bits+=w1});
+      const A=ids.filter(u=>u!==t&&w[u]>w[t]).length,E=ids.filter(u=>u!==t&&w[u]===w[t]),k=spots-1-A;
+      if(k<0)continue;
+      (E.length<=k?[[]]:combos(E,E.length-k)).forEach(o=>{const mk=o.join(",");(groups[mk]=groups[mk]||{m:o,r:new Set()}).r.add(bits)});
+    }
+    let list=[];
+    Object.values(groups).forEach(g=>qm(g.r).forEach(r=>list.push({r,m:g.m})));
+    list=list.filter((B,i)=>!list.some((A,j)=>j!==i&&A.m.every(x=>B.m.includes(x))&&covers(A.r,B.r)&&(A.m.length<B.m.length||A.r.split("-").length>B.r.split("-").length||j<i)));
+    scen[t]=list;
+  });
+}
+
+function holds(sc,t,f){
+  for(let i=0;i<games.length;i++){const c=sc.r[i];if(c!=="-"&&(f[games[i][0]]>f[games[i][1]])!==(c==="1"))return false}
+  return sc.m.every(e=>f[t]-f[e]>teams[e].pf-teams[t].pf);
+}
+function describe(sc,t){
+  const p=[];
+  games.forEach((g,i)=>{const c=sc.r[i];if(c==="-")return;const w=c==="1"?g[0]:g[1],l=c==="1"?g[1]:g[0];
+    p.push(g.includes(t)?(w===t?`<span class=w>Win</span>`:`Lose`):`${b(teams[l].name)} loss`)});
+  sc.m.forEach(e=>{const thr=teams[e].pf-teams[t].pf,n=Math.abs(thr).toFixed(2);
+    if(e===opp[t]){const g=games.findIndex(g=>g.includes(t)),won=g>=0&&sc.r[g]!=="-"?((sc.r[g]==="1")===(games[g][0]===t)):thr>0;
+      if(thr>0)p.push(`<span class=w>Win by ${n}+</span>`);else if(!won)p.push(`Lose by less than ${n}`)}
+    else p.push(thr<0?`Stay ahead of ${b(teams[e].name)} in total points (lead: ${n})`:`Outscore ${b(teams[e].name)} by ${n}+ this week`)});
+  return p.join(" <span style='opacity:.5'>•</span> ")||"Already clinched";
+}
+
 function simulate(cur){
-  const ids=Object.keys(teams).map(Number),z=()=>Object.fromEntries(ids.map(i=>[i,0]));
-  const made=z(),nw=z(),nl=z(),cw={},cl={};
-  ids.forEach(t=>{cw[t]=z();cl[t]=z()});
+  build();
+  const ids=Object.keys(teams).map(Number),made={},cnt={};
+  ids.forEach(t=>{made[t]=0;cnt[t]=(scen[t]||[]).map(()=>0)});
   for(let i=0;i<SIMS;i++){
-    const f={},won={};
-    ids.forEach(t=>f[t]=Math.max(cur[t]||0,teams[t].avg+SD*randn()));
-    ids.forEach(t=>{if(opp[t]!=null)won[t]=f[t]>f[opp[t]]});
-    const order=[...ids].sort((a,c)=>((teams[c].wins+(won[c]?1:0))*1e5+teams[c].pf+f[c])-((teams[a].wins+(won[a]?1:0))*1e5+teams[a].pf+f[a]));
-    const inn=new Set(order.slice(0,spots));
-    ids.forEach(x=>{if(won[x]===undefined)return;won[x]?nw[x]++:nl[x]++});
-    inn.forEach(t=>{made[t]++;ids.forEach(x=>{if(won[x]===undefined)return;won[x]?cw[t][x]++:cl[t][x]++})});
+    const f={};ids.forEach(t=>f[t]=Math.max(cur[t]||0,teams[t].avg+SD*randn()));
+    const won=t=>opp[t]!=null&&f[t]>f[opp[t]]?1:0;
+    const order=[...ids].sort((a,c)=>((teams[c].wins+won(c))*1e5+teams[c].pf+f[c])-((teams[a].wins+won(a))*1e5+teams[a].pf+f[a]));
+    order.slice(0,spots).forEach(t=>made[t]++);
+    ids.forEach(t=>scen[t].forEach((sc,k)=>{if(holds(sc,t,f))cnt[t][k]++}));
   }
-  return {made,nw,nl,cw,cl,ids};
+  return {made,cnt,ids};
 }
 
 function render(r,cur){
   const cards=r.ids.sort((a,c)=>r.made[c]-r.made[a]).map(t=>{
-    const tm=teams[t],pct=r.made[t]/SIMS*100,rows=[];
-    r.ids.forEach(x=>{
-      if(opp[x]==null||!r.nw[x]||!r.nl[x])return;
-      const pw=r.cw[t][x]/r.nw[x]*100,pl=r.cl[t][x]/r.nl[x]*100;
-      rows.push({x,pw,pl,swing:Math.abs(pw-pl)});
-    });
-    const own=rows.find(q=>q.x===t),others=rows.filter(q=>q.x!==t&&q.swing>=0.5).sort((a,c)=>c.swing-a.swing).slice(0,5);
-    const line=(q,i)=>{
-      const win=q.pw>=q.pl,p=win?q.pw:q.pl,o=win?q.pl:q.pw;
-      const txt=q.x===t?`<span class=w>${win?"Win":"Lose"}</span>`:`Root for ${b(teams[q.x].name)} to <span class=w>${win?"win":"lose"}</span>`;
-      return `<div class=sc><div class=n>${i+1}</div><div class=txt>${txt}<div class=pre style="margin:2px 0 0;font-size:13px">otherwise ${fmt(o)}</div><div class=meter><i style="width:${p}%"></i></div></div><div class=p>${fmt(p)}</div></div>`};
-    const list=(own&&own.swing>=0.5?[own]:[]).concat(others).map(line).join("")||`<div class=pre>Nothing this week changes it.</div>`;
-    const o=opp[t];
+    const tm=teams[t],pct=r.made[t]/SIMS*100,o=opp[t];
+    const rows=scen[t].map((sc,k)=>({sc,p:r.cnt[t][k]/SIMS*100})).sort((a,c)=>c.p-a.p).slice(0,8).map((q,i)=>
+      `<div class=sc><div class=n>${i+1}</div><div class=txt>${describe(q.sc,t)}<div class=meter><i style="width:${q.p}%"></i></div></div><div class=p>${fmt(q.p)}</div></div>`).join("")||`<div class=pre>No way to clinch this week.</div>`;
     return `<div class=card><div class=top>${tm.av?`<img class=av src="https://sleepercdn.com/avatars/thumbs/${tm.av}">`:`<div class=av></div>`}
      <div><div class=nm>${tm.name}</div><div class=rec>${tm.rec} • ${tm.pf.toFixed(2)} pts • ${(cur[t]||0).toFixed(2)} this wk${o!=null?` vs ${teams[o].name}`:""}</div></div>
      <div class=pct>${fmt(pct)}<small>${pct>=99.95?"CLINCHED":pct<0.05?"ELIMINATED":"PLAYOFFS"}</small></div></div>
-     <div class=body><div class=h><span class=ck>✓</span>Clinch odds by result</div><div class=pre>Chance of making the top ${spots}, given each result:</div>${list}</div></div>`;
+     <div class=body><div class=h><span class=ck>✓</span>Clinches playoffs with</div><div class=pre>Any one of these:</div>${rows}</div></div>`;
   }).join("");
   document.getElementById("app").innerHTML=`<div class=bar><b>Week ${week}</b><span class=live id=up></span></div>`+cards;
 }

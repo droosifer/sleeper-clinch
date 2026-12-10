@@ -42,7 +42,7 @@ a{color:var(--cy)}
 <h1>Playoff Scenarios</h1>
 <div id="app"></div>
 <script>
-const API="https://api.sleeper.app/v1",SIMS=3000,SD=22;
+const API="https://api.sleeper.app/v1",SIMS=5000,SD=22;
 let league=new URLSearchParams(location.search).get("league")||localStorage.league;
 let teams={},opp={},week,spots=6,busy=false,lastLoad=0;
 const j=u=>fetch(API+u).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}).catch(e=>{throw new Error(u+" → "+e.message)});
@@ -77,7 +77,7 @@ async function tick(){
   busy=false;
 }
 
-let games=[],scen={},scenKey="";
+let games=[],scen={},scenKey="",frozen={};
 const combos=(a,k)=>k<=0?[[]]:a.length<k?[]:[...combos(a.slice(1),k-1).map(c=>[a[0],...c]),...combos(a.slice(1),k)];
 function qm(set){let cur=new Set(set);for(;;){const arr=[...cur],used=new Set(),nxt=new Set();
   for(let i=0;i<arr.length;i++)for(let k=i+1;k<arr.length;k++){const x=arr[i],y=arr[k];let d=-1,ok=true;
@@ -89,7 +89,7 @@ const covers=(a,b)=>[...a].every((c,i)=>c==="-"||c===b[i]);
 
 function build(){
   const key=JSON.stringify([opp,spots,Object.values(teams).map(t=>t.pf+"/"+t.wins)]);
-  if(key===scenKey)return;scenKey=key;
+  if(key===scenKey)return;scenKey=key;frozen={};
   games=[];Object.keys(opp).forEach(a=>{if(+a<opp[a])games.push([+a,opp[a]])});
   const ids=Object.keys(teams).map(Number);scen={};
   ids.forEach(t=>{
@@ -134,17 +134,22 @@ function simulate(cur){
     order.slice(0,spots).forEach(t=>made[t]++);
     ids.forEach(t=>scen[t].forEach((sc,k)=>{if(holds(sc,t,f))cnt[t][k]++}));
   }
+  ids.forEach(t=>{if(!frozen[t])frozen[t]=cnt[t].map(c=>c/SIMS*100)});
   return {made,cnt,ids};
 }
 
+const cx=sc=>sc.r.replace(/-/g,"").length+sc.m.length*2;
 function render(r,cur){
-  const cards=r.ids.sort((a,c)=>r.made[c]-r.made[a]).map(t=>{
-    const tm=teams[t],pct=r.made[t]/SIMS*100,o=opp[t];
-    const rows=scen[t].map((sc,k)=>({sc,p:r.cnt[t][k]/SIMS*100})).sort((a,c)=>c.p-a.p).slice(0,8).map((q,i)=>
-      `<div class=sc><div class=n>${i+1}</div><div class=txt>${describe(q.sc,t)}<div class=meter><i style="width:${q.p}%"></i></div></div><div class=p>${fmt(q.p)}</div></div>`).join("")||`<div class=pre>No way to clinch this week.</div>`;
+  const cards=r.ids.sort((a,c)=>teams[c].wins-teams[a].wins||teams[c].pf-teams[a].pf).map(t=>{
+    const tm=teams[t],o=opp[t],sure=scen[t].some(q=>!q.m.length&&/^-*$/.test(q.r)),dead=!scen[t].length;let pct=r.made[t]/SIMS*100;if(sure)pct=100;else if(dead)pct=0;else pct=Math.min(99.9,Math.max(0.1,pct));
+    const all=scen[t].map((sc,k)=>({sc,p:r.cnt[t][k]/SIMS*100,fp:(frozen[t]||[])[k]||0}))
+      .sort((a,c)=>cx(a.sc)-cx(c.sc)||((a.sc.r+a.sc.m)<(c.sc.r+c.sc.m)?-1:1));
+    const top=all.filter(q=>q.fp>=10).slice(0,6),long=all.filter(q=>q.fp<10).slice(0,6);let n=0;
+    const row=(q,dim)=>`<div class=sc style="${dim?"opacity:.7":""}"><div class=n>${++n}</div><div class=txt>${describe(q.sc,t)}<div class=meter><i style="width:${q.p}%"></i></div></div><div class=p>${fmt(q.p)}</div></div>`;
+    const rows=(top.map(q=>row(q)).join("")+(long.length?`<div class=pre style="margin-top:16px;font-weight:700;letter-spacing:1px;font-size:13px">LONG SHOTS</div>`+long.map(q=>row(q,1)).join(""):""))||`<div class=pre>No way to clinch this week.</div>`;
     return `<div class=card><div class=top>${tm.av?`<img class=av src="https://sleepercdn.com/avatars/thumbs/${tm.av}">`:`<div class=av></div>`}
      <div><div class=nm>${tm.name}</div><div class=rec>${tm.rec} • ${tm.pf.toFixed(2)} pts • ${(cur[t]||0).toFixed(2)} this wk${o!=null?` vs ${teams[o].name}`:""}</div></div>
-     <div class=pct>${fmt(pct)}<small>${pct>=99.95?"CLINCHED":pct<0.05?"ELIMINATED":"PLAYOFFS"}</small></div></div>
+     <div class=pct>${fmt(pct)}<small>${sure?"CLINCHED":dead?"ELIMINATED":"PLAYOFFS"}</small></div></div>
      <div class=body><div class=h><span class=ck>✓</span>Clinches playoffs with</div><div class=pre>Any one of these:</div>${rows}</div></div>`;
   }).join("");
   document.getElementById("app").innerHTML=`<div class=bar><b>Week ${week}</b><span class=live id=up></span></div>`+cards;
@@ -154,7 +159,7 @@ function reset(){localStorage.removeItem("league");location.search="";}
 function setLeague(){const v=document.getElementById("lid").value.trim();if(v){localStorage.league=v;location.reload()}}
 if(!league){
   document.getElementById("app").innerHTML=`<div class=bar>Enter your Sleeper league ID</div><input id=lid placeholder="League ID" inputmode=numeric><button onclick="setLeague()">Go</button>`;
-}else{tick();setInterval(tick,1000)}
+}else{tick();setInterval(tick,10000)}
 </script>
 </body>
 </html>

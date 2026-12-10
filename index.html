@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playoff Scenarios</title>
+<style>
+:root{--bg:#080c1c;--card:#0d1330;--head:#060a1a;--line:#2a3558;--txt:#fff;--mut:#8f9bbd;--cy:#00f0ff;--gr:#35d96b;--rd:#ff3b5c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.35 -apple-system,"Segoe UI",Roboto,sans-serif;padding:0 14px 40px;max-width:560px;margin:auto}
+h1{text-align:center;font-size:26px;margin:22px 0 6px}
+.bar{display:flex;justify-content:space-between;align-items:center;color:var(--mut);font-size:14px;margin:8px 2px 14px}
+.bar b{color:var(--mut);font-size:20px}
+.live{color:var(--gr)}
+.card{border:1px solid var(--line);border-radius:22px;margin-bottom:16px;overflow:hidden;background:var(--card)}
+.top{background:var(--head);padding:12px 14px;display:flex;gap:10px;align-items:center}
+.av{width:44px;height:44px;border-radius:50%;background:#2a3558;object-fit:cover;flex:none}
+.nm{font-weight:700;font-size:20px}
+.rec{color:var(--mut);font-size:15px}
+.pct{margin-left:auto;text-align:right;font-weight:800;font-size:24px}
+.pct small{display:block;font-size:11px;color:var(--mut);font-weight:600;letter-spacing:.5px}
+.body{padding:14px}
+.h{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:1px;font-size:14px;text-transform:uppercase}
+.ck{width:24px;height:24px;border-radius:50%;background:var(--gr);color:#062;display:grid;place-items:center;font-size:14px}
+.pre{color:var(--mut);margin:10px 0 6px;font-size:15px}
+.sc{display:flex;gap:10px;margin:10px 0;color:var(--mut);align-items:flex-start}
+.n{flex:none;width:24px;height:24px;border:1.5px solid #4a5a8c;border-radius:50%;font-size:12px;display:grid;place-items:center;margin-top:1px}
+.sc b{color:#c9d2ee}
+.w{color:var(--cy);font-weight:600}
+.txt{flex:1}
+.p{flex:none;text-align:right;min-width:58px;font-weight:700;color:var(--txt)}
+.meter{height:4px;border-radius:2px;background:#1a2347;margin-top:5px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--cy);transition:width .5s}
+.met .n{background:var(--gr);border-color:var(--gr);color:#062}
+.err{color:var(--rd);text-align:center;margin:20px 0}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:#fff;font-size:16px}
+button{margin-top:8px;width:100%;padding:12px;border-radius:12px;border:0;background:var(--cy);font-weight:700;font-size:16px}
+a{color:var(--cy)}
+</style>
+</head>
+<body>
+<h1>Playoff Scenarios</h1>
+<div id="app"></div>
+<script>
+const API="https://api.sleeper.app/v1",SIMS=3000,SD=22;
+let league=new URLSearchParams(location.search).get("league")||localStorage.league;
+let teams={},opp={},week,spots=6,busy=false,lastLoad=0;
+const j=u=>fetch(API+u).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}).catch(e=>{throw new Error(u+" → "+e.message)});
+const randn=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
+const fmt=n=>n>=99.95?"100%":n<0.05?"0%":(n<10?n.toFixed(1):Math.round(n))+"%";
+const b=n=>`<b>${n}</b>`;
+
+async function loadStatic(){
+  const [users,rosters,state,lg]=await Promise.all([j(`/league/${league}/users`),j(`/league/${league}/rosters`),j("/state/nfl"),j(`/league/${league}`)]);
+  if(!Array.isArray(users)||!Array.isArray(rosters)||!lg)throw new Error("League ID not found");
+  week=week||state.week; spots=(lg.settings&&lg.settings.playoff_teams)||6;
+  const um={};users.forEach(u=>um[u.user_id]=u);
+  teams={};
+  rosters.forEach(r=>{
+    const u=um[r.owner_id]||{},s=r.settings,g=Math.max(1,s.wins+s.losses+s.ties),pf=s.fpts+(s.fpts_decimal||0)/100;
+    teams[r.roster_id]={id:r.roster_id,name:((u.metadata&&u.metadata.team_name)||u.display_name||"Team "+r.roster_id).trim(),pf,avg:pf/g,wins:s.wins,rec:`${s.wins}-${s.losses}${s.ties?"-"+s.ties:""}`,av:u.avatar};
+  });
+}
+
+async function tick(){
+  if(busy)return;busy=true;
+  try{
+    if(!Object.keys(teams).length||Date.now()-lastLoad>30000){await loadStatic();lastLoad=Date.now()}
+    const m=await j(`/league/${league}/matchups/${week}`);
+    if(!Array.isArray(m))throw new Error("No matchups for week "+week);
+    const cur={},byM={};
+    m.forEach(x=>{cur[x.roster_id]=x.points||0;(byM[x.matchup_id]=byM[x.matchup_id]||[]).push(x.roster_id)});
+    opp={};Object.values(byM).forEach(p=>{if(p.length===2){opp[p[0]]=p[1];opp[p[1]]=p[0]}});
+    render(simulate(cur),cur);
+    document.getElementById("up").textContent="● live · "+new Date().toLocaleTimeString();
+  }catch(e){console.error(e);document.getElementById("app").innerHTML=`<div class=err>Couldn't load league ${league}.<br>${e.message}<br><br><a href="#" onclick="reset()">Change league</a></div>`}
+  busy=false;
+}
+
+function simulate(cur){
+  const ids=Object.keys(teams).map(Number),z=()=>Object.fromEntries(ids.map(i=>[i,0]));
+  const made=z(),nw=z(),nl=z(),cw={},cl={};
+  ids.forEach(t=>{cw[t]=z();cl[t]=z()});
+  for(let i=0;i<SIMS;i++){
+    const f={},won={};
+    ids.forEach(t=>f[t]=Math.max(cur[t]||0,teams[t].avg+SD*randn()));
+    ids.forEach(t=>{if(opp[t]!=null)won[t]=f[t]>f[opp[t]]});
+    const order=[...ids].sort((a,c)=>((teams[c].wins+(won[c]?1:0))*1e5+teams[c].pf+f[c])-((teams[a].wins+(won[a]?1:0))*1e5+teams[a].pf+f[a]));
+    const inn=new Set(order.slice(0,spots));
+    ids.forEach(x=>{if(won[x]===undefined)return;won[x]?nw[x]++:nl[x]++});
+    inn.forEach(t=>{made[t]++;ids.forEach(x=>{if(won[x]===undefined)return;won[x]?cw[t][x]++:cl[t][x]++})});
+  }
+  return {made,nw,nl,cw,cl,ids};
+}
+
+function render(r,cur){
+  const cards=r.ids.sort((a,c)=>r.made[c]-r.made[a]).map(t=>{
+    const tm=teams[t],pct=r.made[t]/SIMS*100,rows=[];
+    r.ids.forEach(x=>{
+      if(opp[x]==null||!r.nw[x]||!r.nl[x])return;
+      const pw=r.cw[t][x]/r.nw[x]*100,pl=r.cl[t][x]/r.nl[x]*100;
+      rows.push({x,pw,pl,swing:Math.abs(pw-pl)});
+    });
+    const own=rows.find(q=>q.x===t),others=rows.filter(q=>q.x!==t&&q.swing>=0.5).sort((a,c)=>c.swing-a.swing).slice(0,5);
+    const line=(q,i)=>{
+      const win=q.pw>=q.pl,p=win?q.pw:q.pl,o=win?q.pl:q.pw;
+      const txt=q.x===t?`<span class=w>${win?"Win":"Lose"}</span>`:`Root for ${b(teams[q.x].name)} to <span class=w>${win?"win":"lose"}</span>`;
+      return `<div class=sc><div class=n>${i+1}</div><div class=txt>${txt}<div class=pre style="margin:2px 0 0;font-size:13px">otherwise ${fmt(o)}</div><div class=meter><i style="width:${p}%"></i></div></div><div class=p>${fmt(p)}</div></div>`};
+    const list=(own&&own.swing>=0.5?[own]:[]).concat(others).map(line).join("")||`<div class=pre>Nothing this week changes it.</div>`;
+    const o=opp[t];
+    return `<div class=card><div class=top>${tm.av?`<img class=av src="https://sleepercdn.com/avatars/thumbs/${tm.av}">`:`<div class=av></div>`}
+     <div><div class=nm>${tm.name}</div><div class=rec>${tm.rec} • ${tm.pf.toFixed(2)} pts • ${(cur[t]||0).toFixed(2)} this wk${o!=null?` vs ${teams[o].name}`:""}</div></div>
+     <div class=pct>${fmt(pct)}<small>${pct>=99.95?"CLINCHED":pct<0.05?"ELIMINATED":"PLAYOFFS"}</small></div></div>
+     <div class=body><div class=h><span class=ck>✓</span>Clinch odds by result</div><div class=pre>Chance of making the top ${spots}, given each result:</div>${list}</div></div>`;
+  }).join("");
+  document.getElementById("app").innerHTML=`<div class=bar><b>Week ${week}</b><span class=live id=up></span></div>`+cards;
+}
+
+function reset(){localStorage.removeItem("league");location.search="";}
+function setLeague(){const v=document.getElementById("lid").value.trim();if(v){localStorage.league=v;location.reload()}}
+if(!league){
+  document.getElementById("app").innerHTML=`<div class=bar>Enter your Sleeper league ID</div><input id=lid placeholder="League ID" inputmode=numeric><button onclick="setLeague()">Go</button>`;
+}else{tick();setInterval(tick,1000)}
+</script>
+</body>
+</html>
